@@ -1,39 +1,41 @@
 import { Router } from "express";
-import { readFile } from "node:fs/promises";
+
+import {
+  readJsonFile,
+  validateSimulation,
+  sendSimulationError,
+} from "../utils/simulation-validator.js";
 
 const router = Router();
 
+// MATLAB-generated scenarios JSON
 const DATA_FILE = new URL(
   "../../data/coverage_scenarios.json",
   import.meta.url,
 );
 
-// Read MATLAB-generated scenarios
+// Load and validate all scenarios
 async function loadScenarios() {
-  const content = await readFile(DATA_FILE, "utf8");
-  const scenarios = JSON.parse(content);
+  const scenarios = await readJsonFile(DATA_FILE);
 
   if (!Array.isArray(scenarios) || scenarios.length === 0) {
     throw new Error("Invalid simulation scenarios");
   }
 
-  for (const scenario of scenarios) {
-    const valid =
-      typeof scenario.id === "string" &&
-      Array.isArray(scenario.xMeters) &&
-      Array.isArray(scenario.yMeters) &&
-      Array.isArray(scenario.signalDbm) &&
-      scenario.signalDbm.length === scenario.yMeters.length &&
-      scenario.signalDbm.every(
-        (row) =>
-          Array.isArray(row) &&
-          row.length === scenario.xMeters.length &&
-          row.every(Number.isFinite),
-      );
+  const scenarioIds = new Set();
 
-    if (!valid) {
+  for (const scenario of scenarios) {
+    if (
+      typeof scenario.id !== "string" ||
+      scenario.id.trim() === "" ||
+      scenarioIds.has(scenario.id) ||
+      typeof scenario.name !== "string" ||
+      !validateSimulation(scenario)
+    ) {
       throw new Error("Invalid scenario data structure");
     }
+
+    scenarioIds.add(scenario.id);
   }
 
   return scenarios;
@@ -54,18 +56,13 @@ router.get("/scenarios", async (req, res) => {
       coveragePercent: item.coveragePercent,
     }));
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       count: summary.length,
       scenarios: summary,
     });
   } catch (error) {
-    console.error(error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to load simulation scenarios",
-    });
+    return sendSimulationError(error, res);
   }
 });
 
@@ -83,17 +80,12 @@ router.get("/scenarios/:id", async (req, res) => {
       });
     }
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       data: selected,
     });
   } catch (error) {
-    console.error(error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to load scenario data",
-    });
+    return sendSimulationError(error, res);
   }
 });
 
