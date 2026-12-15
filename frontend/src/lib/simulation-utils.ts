@@ -17,75 +17,170 @@ export interface CoverageMetrics {
   worstLocations: WeakLocation[];
 }
 
-export function analyzeCoverage(data: ScenarioData): CoverageMetrics {
-  const points: WeakLocation[] = [];
+/**
+ * Validate simulation data before performing calculations.
+ */
+function validateSimulationData(data: ScenarioData): void {
+  if (!data || typeof data !== "object") {
+    throw new Error("Invalid simulation data");
+  }
 
-  data.signalDbm.forEach((row, yIndex) => {
-    row.forEach((signal, xIndex) => {
-      points.push({
-        x: data.xMeters[xIndex],
-        y: data.yMeters[yIndex],
-        signal,
-      });
-    });
-  });
+  if (
+    !Array.isArray(data.xMeters) ||
+    !Array.isArray(data.yMeters) ||
+    !Array.isArray(data.signalDbm)
+  ) {
+    throw new Error("Simulation coordinates or signal matrix are invalid");
+  }
 
-  const totalPoints = points.length;
-
-  if (totalPoints === 0) {
+  if (
+    data.xMeters.length === 0 ||
+    data.yMeters.length === 0 ||
+    data.signalDbm.length === 0
+  ) {
     throw new Error("Simulation matrix is empty");
   }
 
-  const weakLocations = points.filter(
-    (point) => point.signal < data.thresholdDbm,
-  );
+  if (
+    !data.xMeters.every(Number.isFinite) ||
+    !data.yMeters.every(Number.isFinite)
+  ) {
+    throw new Error("Simulation coordinates contain invalid values");
+  }
 
-  const weakPoints = weakLocations.length;
-  const coveredPoints = totalPoints - weakPoints;
+  if (!Number.isFinite(data.thresholdDbm)) {
+    throw new Error("Invalid signal threshold");
+  }
 
-  const signals = points.map((point) => point.signal);
+  if (!Number.isFinite(data.frequencyGHz) || data.frequencyGHz <= 0) {
+    throw new Error("Invalid frequency value");
+  }
 
-  const sum = signals.reduce((total, current) => total + current, 0);
+  if (data.signalDbm.length !== data.yMeters.length) {
+    throw new Error("Signal matrix row count does not match Y coordinates");
+  }
+
+  data.signalDbm.forEach((row, yIndex) => {
+    if (!Array.isArray(row) || row.length !== data.xMeters.length) {
+      throw new Error(`Invalid signal matrix dimensions at row ${yIndex}`);
+    }
+
+    if (!row.every(Number.isFinite)) {
+      throw new Error(`Signal matrix contains invalid values at row ${yIndex}`);
+    }
+  });
+}
+
+/**
+ * Analyze signal coverage for a selected scenario.
+ */
+export function analyzeCoverage(data: ScenarioData): CoverageMetrics {
+  validateSimulationData(data);
+
+  let totalPoints = 0;
+  let coveredPoints = 0;
+  let weakPoints = 0;
+
+  let signalSum = 0;
+  let minSignal = Infinity;
+  let maxSignal = -Infinity;
+
+  const weakLocations: WeakLocation[] = [];
+
+  data.signalDbm.forEach((row, yIndex) => {
+    row.forEach((signal, xIndex) => {
+      const point: WeakLocation = {
+        x: data.xMeters[xIndex],
+        y: data.yMeters[yIndex],
+        signal,
+      };
+
+      totalPoints++;
+      signalSum += signal;
+
+      minSignal = Math.min(minSignal, signal);
+      maxSignal = Math.max(maxSignal, signal);
+
+      if (signal >= data.thresholdDbm) {
+        coveredPoints++;
+      } else {
+        weakPoints++;
+        weakLocations.push(point);
+      }
+    });
+  });
+
+  if (totalPoints === 0) {
+    throw new Error("No valid simulation points found");
+  }
+
+  const weakPercent = (weakPoints / totalPoints) * 100;
+  const averageSignal = signalSum / totalPoints;
+
+  const worstLocations = weakLocations
+    .sort((a, b) => a.signal - b.signal)
+    .slice(0, 5);
 
   return {
     totalPoints,
     coveredPoints,
     weakPoints,
-    weakPercent: (weakPoints / totalPoints) * 100,
-    averageSignal: sum / totalPoints,
-    minSignal: Math.min(...signals),
-    maxSignal: Math.max(...signals),
-
-    worstLocations: [...weakLocations]
-      .sort((a, b) => a.signal - b.signal)
-      .slice(0, 5),
+    weakPercent,
+    averageSignal,
+    minSignal,
+    maxSignal,
+    worstLocations,
   };
 }
 
-// Export current MATLAB simulation as CSV
-export function downloadCoverageCsv(data: ScenarioData): void {
-  const rows: string[] = [
-    "scenario_id,frequency_ghz,x_m,y_m,signal_dbm,threshold_dbm,status",
-  ];
+/**
+ * Escape values before adding them to a CSV row.
+ */
+function escapeCsvValue(value: string | number): string {
+  const stringValue = String(value);
 
-  // Scenario IDs are fixed values from our application.
-  const scenarioId = data.id;
+  if (/[",\r\n]/.test(stringValue)) {
+    return `"${stringValue.replace(/"/g, '""')}"`;
+  }
+
+  return stringValue;
+}
+
+/**
+ * Export the current MATLAB simulation as a CSV file.
+ */
+export function downloadCoverageCsv(data: ScenarioData): void {
+  validateSimulationData(data);
+
+  const rows: string[] = [
+    [
+      "scenario_id",
+      "frequency_ghz",
+      "x_m",
+      "y_m",
+      "signal_dbm",
+      "threshold_dbm",
+      "status",
+    ].join(","),
+  ];
 
   data.signalDbm.forEach((row, yIndex) => {
     row.forEach((signal, xIndex) => {
       const status = signal >= data.thresholdDbm ? "Covered" : "Weak";
 
-      rows.push(
-        [
-          scenarioId,
-          data.frequencyGHz,
-          data.xMeters[xIndex],
-          data.yMeters[yIndex],
-          signal,
-          data.thresholdDbm,
-          status,
-        ].join(","),
-      );
+      const csvRow = [
+        data.id,
+        data.frequencyGHz,
+        data.xMeters[xIndex],
+        data.yMeters[yIndex],
+        signal,
+        data.thresholdDbm,
+        status,
+      ]
+        .map(escapeCsvValue)
+        .join(",");
+
+      rows.push(csvRow);
     });
   });
 
@@ -96,14 +191,16 @@ export function downloadCoverageCsv(data: ScenarioData): void {
   });
 
   const url = URL.createObjectURL(blob);
-
   const link = document.createElement("a");
+
   link.href = url;
-  link.download = `wifi-coverage-${scenarioId}.csv`;
+  link.download = `wifi-coverage-${data.id}.csv`;
 
   document.body.appendChild(link);
   link.click();
   link.remove();
 
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }

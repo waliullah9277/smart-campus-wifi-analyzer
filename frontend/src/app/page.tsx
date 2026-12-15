@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
 import { Badge } from "@/components/ui/badge";
 
 import DashboardSidebar from "@/components/dashboard-sidebar";
@@ -21,7 +22,10 @@ import SignalDistanceChart from "@/components/signal-distance-chart";
 import { getScenario, getScenarios, type ScenarioData } from "@/lib/coverage";
 
 import { analyzeCoverage, downloadCoverageCsv } from "@/lib/simulation-utils";
+
 import SignalQualityBreakdown from "@/components/signal-quality-breakdown";
+import WallImpactAnalysis from "@/components/dashboard/wall-impact-analysis";
+import SignalDifferenceHeatmap from "@/components/signal-difference-heatmap";
 
 type Position =
   | "center"
@@ -39,8 +43,6 @@ interface ScenarioPair {
   high: ScenarioData;
 }
 
-
-
 const positions: {
   id: Position;
   label: string;
@@ -54,14 +56,11 @@ const positions: {
   { id: "cafeteria", label: "Cafeteria Zone" },
 ];
 
-
 export default function HomePage() {
   const [position, setPosition] = useState<Position>("center");
-
   const [frequency, setFrequency] = useState<Frequency>("24");
 
   const [pair, setPair] = useState<ScenarioPair | null>(null);
-
   const [scenarioCount, setScenarioCount] = useState(0);
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -84,10 +83,28 @@ export default function HomePage() {
           getScenario(`${position}-50`, controller.signal),
         ]);
 
-        if (!controller.signal.aborted) {
-          setScenarioCount(list.length);
-          setPair({ low, high });
+        if (controller.signal.aborted) return;
+
+        // Validate scenario count
+        if (list.length !== 14) {
+          throw new Error(`Expected 14 scenarios, but received ${list.length}`);
         }
+
+        // Validate scenario IDs
+        const scenarioIds = new Set(list.map((item) => item.id));
+
+        const requiredIds = [`${position}-24`, `${position}-50`];
+
+        const missingIds = requiredIds.filter((id) => !scenarioIds.has(id));
+
+        if (missingIds.length > 0) {
+          throw new Error(
+            `Missing simulation scenarios: ${missingIds.join(", ")}`,
+          );
+        }
+
+        setScenarioCount(list.length);
+        setPair({ low, high });
       } catch (err) {
         if (!controller.signal.aborted) {
           setError(
@@ -106,10 +123,13 @@ export default function HomePage() {
     return () => controller.abort();
   }, [position, reloadKey]);
 
+  // Select active frequency
   const coverage = frequency === "24" ? pair?.low : pair?.high;
 
+  // Calculate selected scenario metrics
   const metrics = coverage ? analyzeCoverage(coverage) : null;
 
+  // Calculate frequency comparison metrics
   const lowMetrics = pair ? analyzeCoverage(pair.low) : null;
 
   const highMetrics = pair ? analyzeCoverage(pair.high) : null;
@@ -183,6 +203,7 @@ export default function HomePage() {
 
             <CardContent>
               <div className="grid gap-5 md:grid-cols-3">
+                {/* Router Position */}
                 <div className="space-y-2">
                   <label
                     htmlFor="router-position"
@@ -197,7 +218,8 @@ export default function HomePage() {
                     onChange={(event) =>
                       setPosition(event.target.value as Position)
                     }
-                    className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500"
+                    disabled={loading}
+                    className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 disabled:opacity-50"
                   >
                     {positions.map((item) => (
                       <option value={item.id} key={item.id}>
@@ -207,6 +229,7 @@ export default function HomePage() {
                   </select>
                 </div>
 
+                {/* Frequency */}
                 <div className="space-y-2">
                   <p className="text-sm font-medium">Operating Frequency</p>
 
@@ -217,7 +240,8 @@ export default function HomePage() {
                         type="button"
                         aria-pressed={frequency === value}
                         onClick={() => setFrequency(value)}
-                        className={`flex-1 rounded-md px-3 py-2 text-sm font-medium transition ${
+                        disabled={loading}
+                        className={`flex-1 rounded-md px-3 py-2 text-sm font-medium transition disabled:opacity-50 ${
                           frequency === value
                             ? "bg-white text-blue-700 shadow-sm"
                             : "text-slate-500 hover:text-slate-900"
@@ -229,6 +253,7 @@ export default function HomePage() {
                   </div>
                 </div>
 
+                {/* Dataset Status */}
                 <div className="space-y-2">
                   <p className="text-sm font-medium">Dataset Status</p>
 
@@ -291,6 +316,14 @@ export default function HomePage() {
                   {error}. Please check the Express backend and scenario JSON
                   file.
                 </p>
+
+                <button
+                  type="button"
+                  onClick={() => setReloadKey((value) => value + 1)}
+                  className="mt-3 rounded-lg bg-red-100 px-3 py-2 text-sm font-medium hover:bg-red-200"
+                >
+                  Try Again
+                </button>
               </div>
             </div>
           )}
@@ -363,6 +396,7 @@ export default function HomePage() {
 
                         <p className="mt-1 text-2xl font-bold">
                           {metrics.weakPoints}
+
                           <span className="ml-1 text-sm font-normal text-slate-400">
                             / {metrics.totalPoints}
                           </span>
@@ -398,6 +432,15 @@ export default function HomePage() {
                   </Card>
                 </section>
 
+                {/* SIGNAL DIFFERENCE HEATMAP */}
+                <section id="signal-difference" className="scroll-mt-28">
+                  <SignalDifferenceHeatmap data={coverage} />
+                </section>
+
+                {/* WALL IMPACT ANALYSIS */}
+                <WallImpactAnalysis data={coverage} />
+
+                {/* SIGNAL QUALITY BREAKDOWN */}
                 <SignalQualityBreakdown data={coverage} />
 
                 {/* SIGNAL ANALYSIS */}
@@ -411,6 +454,7 @@ export default function HomePage() {
                   </div>
 
                   <div className="grid gap-5 xl:grid-cols-2">
+                    {/* Distance Chart */}
                     <Card>
                       <CardHeader>
                         <CardTitle>Distance vs Signal Strength</CardTitle>
@@ -421,6 +465,7 @@ export default function HomePage() {
                       </CardContent>
                     </Card>
 
+                    {/* Coverage Insights */}
                     <Card>
                       <CardHeader>
                         <CardTitle>Coverage Insights</CardTitle>
@@ -478,6 +523,7 @@ export default function HomePage() {
                           </div>
                         </div>
 
+                        {/* Coverage Progress */}
                         <div>
                           <div className="mb-2 flex justify-between text-sm">
                             <span className="text-slate-600">
@@ -493,7 +539,10 @@ export default function HomePage() {
                             <div
                               className="h-full rounded-full bg-green-500"
                               style={{
-                                width: `${coverage.coveragePercent}%`,
+                                width: `${Math.min(
+                                  100,
+                                  Math.max(0, coverage.coveragePercent),
+                                )}%`,
                               }}
                             />
                           </div>
@@ -615,7 +664,10 @@ export default function HomePage() {
                               <div
                                 className={`h-full ${item.color}`}
                                 style={{
-                                  width: `${item.scenario.coveragePercent}%`,
+                                  width: `${Math.min(
+                                    100,
+                                    Math.max(0, item.scenario.coveragePercent),
+                                  )}%`,
                                 }}
                               />
                             </div>
